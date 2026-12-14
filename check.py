@@ -9,7 +9,7 @@ o si su cron deja de correr. Este script lo vigila desde fuera:
 Avisa por Telegram al caerse (tras reintentar 90 s después) y al recuperarse. El estado
 "caído" es un issue abierto con la etiqueta `caido` (así no repite el aviso cada corrida).
 """
-import json, os, socket, ssl, time, urllib.parse, urllib.request
+import html, json, os, socket, ssl, time, urllib.error, urllib.parse, urllib.request
 
 HOST = "mail.zook.mx"
 HEARTBEAT_URL = f"https://{HOST}/monitor.json"
@@ -60,7 +60,12 @@ def gh(method, path, body=None):
 
 def telegram(text):
     data = urllib.parse.urlencode({"chat_id": os.environ["TELEGRAM_CHAT"], "text": text, "parse_mode": "HTML"}).encode()
-    urllib.request.urlopen(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT']}/sendMessage", data, timeout=20)
+    try:
+        urllib.request.urlopen(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT']}/sendMessage", data, timeout=20)
+    except urllib.error.HTTPError as e:  # no perder el aviso por un HTML mal formado: reintentar en texto plano
+        print("telegram", e.code, e.read()[:200])
+        plain = urllib.parse.urlencode({"chat_id": os.environ["TELEGRAM_CHAT"], "text": html.unescape(text.replace("<b>", "").replace("</b>", ""))}).encode()
+        urllib.request.urlopen(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT']}/sendMessage", plain, timeout=20)
 
 
 def main():
@@ -73,6 +78,7 @@ def main():
     if bad and not open_issues:
         detail = "\n".join(f"• {b}" for b in bad)
         gh("POST", "/issues", {"title": f"VPS caído {now}", "body": detail, "labels": ["caido"]})
+        detail = html.escape(detail)  # los errores traen "<urlopen error ...>" y rompen parse_mode=HTML
         telegram(f"🚨 <b>Watchdog externo: el VPS no responde bien</b>\n🖥️ srv1090924 / {HOST}\n⏰ {now}\n\n{detail}\n\n"
                  "El monitor interno no puede avisar si el VPS completo está caído. Revisa hPanel de Hostinger.")
     elif not bad and open_issues:
